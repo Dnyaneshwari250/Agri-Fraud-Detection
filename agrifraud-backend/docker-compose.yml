@@ -1,0 +1,22 @@
+version: '3.8'
+
+services:
+  agrifraud-backend:
+    build: .
+    ports:
+      - "8088:8088"
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - JWT_SECRET=your-production-jwt-secret-key-change-in-production
+      - AI_API_KEY=your-ai-api-key
+    volumes:
+      - h2_data:/data
+    networks:
+      - agrifraud-network
+
+volumes:
+  h2_data:
+
+networks:
+  agrifraud-network:
+    driver: bridge
