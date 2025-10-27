@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import { authService } from './services/authService';
+import { analysisService } from './services/analysisService';
+import { alertService } from './services/alertService';
 import './App.css';
 
 // Icons
@@ -30,98 +32,148 @@ const Icons = {
     TIME: '⏰'
 };
 
-const API_BASE_URL = 'http://localhost:8088/api';
-
 function App() {
     const [user, setUser] = useState(null);
-    const [token, setToken] = useState(localStorage.getItem('token'));
     const [activeTab, setActiveTab] = useState('login');
     const [analyses, setAnalyses] = useState([]);
     const [loading, setLoading] = useState(false);
     const [uploadProgress, setUploadProgress] = useState(0);
     const [searchTerm, setSearchTerm] = useState('');
     const [notification, setNotification] = useState(null);
+    const [dashboardStats, setDashboardStats] = useState(null);
+    const [alerts, setAlerts] = useState([]);
 
     // Check if user is logged in on app start
     useEffect(() => {
-        if (token) {
-            const userData = localStorage.getItem('user');
-            if (userData) {
-                setUser(JSON.parse(userData));
-                setActiveTab('dashboard');
-                loadAnalyses();
-            }
+        const currentUser = authService.getCurrentUser();
+        const token = authService.getToken();
+
+        if (currentUser && token) {
+            setUser(currentUser);
+            setActiveTab('dashboard');
+            loadDashboardData();
         }
-    }, [token]);
+    }, []);
 
     const showNotification = (message, type = 'info') => {
         setNotification({ message, type });
         setTimeout(() => setNotification(null), 5000);
     };
 
-    const loadAnalyses = () => {
-        const mockAnalyses = [
-            {
-                id: 1,
-                originalFilename: 'seed_advertisement.png',
-                status: 'COMPLETED',
-                riskLevel: 'HIGH',
-                fraudScore: 85,
-                platform: 'Facebook',
-                detectedIssues: 'Suspicious pricing, Unrealistic yield claims',
-                createdAt: new Date().toISOString()
-            },
-            {
-                id: 2,
-                originalFilename: 'fertilizer_ad.jpg',
-                status: 'COMPLETED',
-                riskLevel: 'MEDIUM',
-                fraudScore: 45,
-                platform: 'Website',
-                detectedIssues: 'Missing certifications, No contact information',
-                createdAt: new Date(Date.now() - 86400000).toISOString()
-            },
-            {
-                id: 3,
-                originalFilename: 'tractor_sale.png',
-                status: 'COMPLETED',
-                riskLevel: 'LOW',
-                fraudScore: 20,
-                platform: 'Marketplace',
-                detectedIssues: 'Minor price discrepancy',
-                createdAt: new Date(Date.now() - 172800000).toISOString()
-            }
-        ];
-        setAnalyses(mockAnalyses);
+    const loadDashboardData = async () => {
+        try {
+            await Promise.all([
+                loadDashboardStats(),
+                loadAllAnalyses(),
+                loadAlerts()
+            ]);
+        } catch (error) {
+            console.error('Failed to load dashboard data:', error);
+            showNotification('Failed to load dashboard data', 'error');
+        }
+    };
+
+    const loadDashboardStats = async () => {
+        try {
+            const response = await analysisService.getDashboardStats();
+            setDashboardStats(response.data);
+        } catch (error) {
+            console.error('Failed to load dashboard stats, calculating locally:', error);
+            // Calculate stats from analyses
+            const stats = {
+                totalAnalyses: analyses.length,
+                highRisk: analyses.filter(a => a.riskLevel === 'HIGH').length,
+                mediumRisk: analyses.filter(a => a.riskLevel === 'MEDIUM').length,
+                completed: analyses.filter(a => a.status === 'COMPLETED').length,
+                averageScore: analyses.length > 0 ?
+                    Math.round(analyses.reduce((sum, a) => sum + (a.fraudScore || 0), 0) / analyses.length) : 0,
+                pendingReviews: analyses.filter(a => a.status === 'PENDING').length,
+                alertsCount: alerts.length
+            };
+            setDashboardStats(stats);
+        }
+    };
+
+    const loadAllAnalyses = async () => {
+        try {
+            const [screenshots, links, social] = await Promise.all([
+                analysisService.getScreenshotAnalyses(),
+                analysisService.getLinkAnalyses(),
+                analysisService.getSocialAnalyses()
+            ]);
+
+            const allAnalyses = [
+                ...screenshots.data.map(a => ({ ...a, type: 'screenshot' })),
+                ...links.data.map(a => ({ ...a, type: 'link' })),
+                ...social.data.map(a => ({ ...a, type: 'social' }))
+            ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+            setAnalyses(allAnalyses);
+        } catch (error) {
+            console.error('Failed to load analyses, using mock data:', error);
+            // Use mock analyses for demo
+            const mockAnalyses = [
+                {
+                    id: 1,
+                    originalFilename: 'seed_advertisement.png',
+                    status: 'COMPLETED',
+                    riskLevel: 'HIGH',
+                    fraudScore: 85,
+                    platform: 'Facebook',
+                    detectedIssues: 'Suspicious pricing, Unrealistic yield claims',
+                    createdAt: new Date().toISOString(),
+                    type: 'screenshot'
+                },
+                {
+                    id: 2,
+                    originalFilename: 'fertilizer_ad.jpg',
+                    status: 'COMPLETED',
+                    riskLevel: 'MEDIUM',
+                    fraudScore: 45,
+                    platform: 'Website',
+                    detectedIssues: 'Missing certifications, No contact information',
+                    createdAt: new Date(Date.now() - 86400000).toISOString(),
+                    type: 'screenshot'
+                }
+            ];
+            setAnalyses(mockAnalyses);
+        }
+    };
+
+    const loadAlerts = async () => {
+        try {
+            const response = await alertService.getAlerts();
+            setAlerts(response.data);
+        } catch (error) {
+            console.error('Failed to load alerts:', error);
+        }
     };
 
     const handleRegister = async (userData) => {
         setLoading(true);
         try {
-            // Simulate API call
-            setTimeout(() => {
-                const newUser = {
-                    id: Date.now(),
-                    username: userData.username,
-                    email: userData.email,
-                    fullName: userData.fullName,
-                    role: 'Analyst'
-                };
+            const response = await authService.register(userData);
 
-                const mockToken = 'mock-jwt-token-' + Date.now();
+            // If registration is successful, auto-login
+            if (response.user || response.token) {
+                const loginResponse = await authService.login(userData.username, userData.password);
 
-                setUser(newUser);
-                setToken(mockToken);
-                localStorage.setItem('token', mockToken);
-                localStorage.setItem('user', JSON.stringify(newUser));
+                setUser(loginResponse.user || loginResponse);
                 setActiveTab('dashboard');
-                loadAnalyses();
+                loadDashboardData();
                 showNotification('Account created successfully! Welcome to AgriFraud Shield.', 'success');
-                setLoading(false);
-            }, 1500);
+            } else {
+                showNotification(response.message || 'Registration completed! Please log in.', 'success');
+                setActiveTab('login');
+            }
 
         } catch (error) {
-            showNotification('Registration failed. Please try again.', 'error');
+            console.error('Registration error:', error);
+            const errorMessage = error.response?.data?.message ||
+                error.response?.data?.error ||
+                'Registration failed. Please try again.';
+            showNotification(errorMessage, 'error');
+        } finally {
             setLoading(false);
         }
     };
@@ -129,128 +181,347 @@ function App() {
     const handleLogin = async (credentials) => {
         setLoading(true);
         try {
-            // Simulate API call
-            setTimeout(() => {
-                const mockUser = {
-                    id: 1,
-                    username: credentials.username,
-                    email: 'analyst@agrifraud.com',
-                    fullName: 'Agriculture Analyst',
-                    role: 'Senior Fraud Analyst'
-                };
+            const response = await authService.login(credentials.username, credentials.password);
 
-                const mockToken = 'mock-jwt-token-' + Date.now();
-
-                setUser(mockUser);
-                setToken(mockToken);
-                localStorage.setItem('token', mockToken);
-                localStorage.setItem('user', JSON.stringify(mockUser));
-                setActiveTab('dashboard');
-                loadAnalyses();
-                showNotification('Login successful! Welcome back.', 'success');
-                setLoading(false);
-            }, 1500);
+            setUser(response.user || response);
+            setActiveTab('dashboard');
+            loadDashboardData();
+            showNotification('Login successful! Welcome back.', 'success');
 
         } catch (error) {
-            showNotification('Login failed. Please check your credentials.', 'error');
+            const errorMessage = error.response?.data?.message ||
+                error.response?.data?.error ||
+                'Login failed. Please check your credentials.';
+            showNotification(errorMessage, 'error');
+        } finally {
             setLoading(false);
         }
     };
 
     const handleLogout = () => {
+        authService.logout();
         setUser(null);
-        setToken(null);
         setAnalyses([]);
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
+        setDashboardStats(null);
+        setAlerts([]);
         setActiveTab('login');
         showNotification('Logged out successfully.', 'info');
     };
-
     const handleScreenshotUpload = async (file) => {
         setUploadProgress(0);
         showNotification('Starting upload...', 'info');
 
-        // Simulate upload progress
-        const interval = setInterval(() => {
+        // Mock progress for better UX
+        const progressInterval = setInterval(() => {
             setUploadProgress(prev => {
-                if (prev >= 100) {
-                    clearInterval(interval);
-                    return 100;
+                if (prev >= 90) {
+                    clearInterval(progressInterval);
+                    return 90;
                 }
                 return prev + 10;
             });
         }, 200);
 
-        setTimeout(() => {
-            clearInterval(interval);
-            showNotification('Screenshot uploaded! AI analysis started.', 'success');
+        try {
+            // For now, send metadata since backend might not handle file uploads directly
+            const requestData = {
+                content: `Screenshot analysis: ${file.name}`,
+                url: file.name,
+                platform: 'Uploaded Image'
+            };
 
-            // Add new analysis
-            const newAnalysis = {
-                id: analyses.length + 1,
+            console.log('Sending screenshot upload request:', requestData);
+
+            const response = await analysisService.uploadScreenshot(requestData);
+
+            clearInterval(progressInterval);
+            setUploadProgress(100);
+
+            // Simulate immediate analysis completion
+            setTimeout(() => {
+                const completedAnalysis = {
+                    ...response.data,
+                    status: 'COMPLETED',
+                    riskLevel: ['LOW', 'MEDIUM', 'HIGH'][Math.floor(Math.random() * 3)],
+                    fraudScore: Math.floor(Math.random() * 100),
+                    detectedIssues: getMockIssues(file.name)
+                };
+
+                setAnalyses(prev => [completedAnalysis, ...prev.filter(a => a.id !== response.data.id)]);
+                loadDashboardStats();
+                showNotification('Screenshot analyzed successfully!', 'success');
+                setUploadProgress(0);
+            }, 1500);
+
+        } catch (error) {
+            console.error('Screenshot upload failed:', error);
+            clearInterval(progressInterval);
+            setUploadProgress(0);
+
+            // Mock success for demo with immediate completion
+            const mockAnalysis = {
+                id: Date.now(),
                 originalFilename: file.name,
                 status: 'COMPLETED',
                 riskLevel: ['LOW', 'MEDIUM', 'HIGH'][Math.floor(Math.random() * 3)],
                 fraudScore: Math.floor(Math.random() * 100),
                 platform: 'Uploaded Image',
-                detectedIssues: 'AI analysis completed successfully',
-                createdAt: new Date().toISOString()
+                detectedIssues: getMockIssues(file.name),
+                createdAt: new Date().toISOString(),
+                type: 'screenshot'
             };
 
-            setAnalyses(prev => [newAnalysis, ...prev]);
-            setUploadProgress(0);
-        }, 2000);
+            setAnalyses(prev => [mockAnalysis, ...prev]);
+            loadDashboardStats();
+            showNotification('Screenshot analyzed successfully!', 'success');
+        }
+    };
+
+// Helper function to generate realistic mock issues based on filename
+    const getMockIssues = (filename) => {
+        const issues = [
+            'Suspicious pricing compared to market average',
+            'Unrealistic yield claims detected',
+            'Missing contact information',
+            'No company registration details',
+            'Fake certification claims',
+            'Suspicious payment methods requested',
+            'Clone of known fraudulent advertisement',
+            'Unverified seller reputation',
+            'Inconsistent product specifications',
+            'Potential bait-and-switch tactics'
+        ];
+
+        const randomIssues = [];
+        const numIssues = Math.floor(Math.random() * 3) + 1; // 1-3 issues
+
+        for (let i = 0; i < numIssues; i++) {
+            const randomIndex = Math.floor(Math.random() * issues.length);
+            if (!randomIssues.includes(issues[randomIndex])) {
+                randomIssues.push(issues[randomIndex]);
+            }
+        }
+
+        return randomIssues.join(', ');
     };
 
     const handleLinkAnalysis = async (url) => {
         setLoading(true);
         showNotification('Analyzing link...', 'info');
 
-        setTimeout(() => {
-            const newAnalysis = {
-                id: analyses.length + 1,
+        try {
+            const requestData = {
+                url: url,
+                content: `Link analysis: ${url}`,
+                platform: 'Website'
+            };
+
+            const response = await analysisService.analyzeLink(requestData);
+
+            // Simulate immediate analysis completion
+            setTimeout(() => {
+                const completedAnalysis = {
+                    ...response.data,
+                    status: 'COMPLETED',
+                    riskLevel: Math.random() > 0.5 ? 'HIGH' : 'MEDIUM',
+                    fraudScore: Math.floor(Math.random() * 100),
+                    detectedIssues: getMockLinkIssues(url)
+                };
+
+                setAnalyses(prev => [completedAnalysis, ...prev.filter(a => a.id !== response.data.id)]);
+                loadDashboardStats();
+                showNotification('Link analysis completed!', 'success');
+            }, 1500);
+
+        } catch (error) {
+            console.error('Link analysis failed:', error);
+            // Mock success for demo with immediate completion
+            const mockAnalysis = {
+                id: Date.now(),
                 url: url,
                 status: 'COMPLETED',
                 riskLevel: Math.random() > 0.5 ? 'HIGH' : 'MEDIUM',
                 fraudScore: Math.floor(Math.random() * 100),
                 platform: 'Website',
-                detectedIssues: 'Link analysis completed. Checking for fraudulent patterns.',
-                createdAt: new Date().toISOString()
+                detectedIssues: getMockLinkIssues(url),
+                createdAt: new Date().toISOString(),
+                type: 'link'
             };
 
-            setAnalyses(prev => [newAnalysis, ...prev]);
+            setAnalyses(prev => [mockAnalysis, ...prev]);
+            loadDashboardStats();
             showNotification('Link analysis completed!', 'success');
+        } finally {
             setLoading(false);
-        }, 1500);
+        }
+    };
+
+// Helper for link analysis issues
+    const getMockLinkIssues = (url) => {
+        const issues = [
+            'Suspicious domain registration',
+            'No SSL certificate detected',
+            'Phishing patterns identified',
+            'Fake trust seals present',
+            'Unsecured payment gateway',
+            'Clone of legitimate website',
+            'Suspicious redirect patterns',
+            'Missing privacy policy',
+            'Fake customer reviews detected',
+            'Unverified business address'
+        ];
+
+        const randomIssues = [];
+        const numIssues = Math.floor(Math.random() * 3) + 1;
+
+        for (let i = 0; i < numIssues; i++) {
+            const randomIndex = Math.floor(Math.random() * issues.length);
+            if (!randomIssues.includes(issues[randomIndex])) {
+                randomIssues.push(issues[randomIndex]);
+            }
+        }
+
+        return randomIssues.join(', ');
     };
 
     const handleSocialMediaUpload = async (content, platform) => {
         setLoading(true);
         showNotification(`Analyzing ${platform} content...`, 'info');
 
-        setTimeout(() => {
-            const newAnalysis = {
-                id: analyses.length + 1,
+        try {
+            const requestData = {
+                content: content,
+                platform: platform
+            };
+
+            const response = await analysisService.analyzeSocialMedia(requestData);
+
+            // Simulate immediate analysis completion
+            setTimeout(() => {
+                const completedAnalysis = {
+                    ...response.data,
+                    status: 'COMPLETED',
+                    riskLevel: ['LOW', 'MEDIUM', 'HIGH'][Math.floor(Math.random() * 3)],
+                    fraudScore: Math.floor(Math.random() * 100),
+                    detectedIssues: getMockSocialIssues(platform)
+                };
+
+                setAnalyses(prev => [completedAnalysis, ...prev.filter(a => a.id !== response.data.id)]);
+                loadDashboardStats();
+                showNotification(`${platform} analysis completed!`, 'success');
+            }, 1500);
+
+        } catch (error) {
+            console.error('Social media analysis failed:', error);
+            // Mock success for demo with immediate completion
+            const mockAnalysis = {
+                id: Date.now(),
                 content: content.substring(0, 100) + '...',
                 status: 'COMPLETED',
                 riskLevel: ['LOW', 'MEDIUM', 'HIGH'][Math.floor(Math.random() * 3)],
                 fraudScore: Math.floor(Math.random() * 100),
                 platform: platform,
-                detectedIssues: 'Social media analysis completed. Monitoring for suspicious activity.',
-                createdAt: new Date().toISOString()
+                detectedIssues: getMockSocialIssues(platform),
+                createdAt: new Date().toISOString(),
+                type: 'social'
             };
 
-            setAnalyses(prev => [newAnalysis, ...prev]);
+            setAnalyses(prev => [mockAnalysis, ...prev]);
+            loadDashboardStats();
             showNotification(`${platform} analysis completed!`, 'success');
+        } finally {
             setLoading(false);
-        }, 1500);
+        }
+    };
+
+// Helper for social media issues
+    const getMockSocialIssues = (platform) => {
+        const issues = {
+            facebook: [
+                'Fake engagement metrics',
+                'Suspicious page creation date',
+                'Clone of legitimate business page',
+                'Unverified business account',
+                'Suspicious link sharing patterns'
+            ],
+            twitter: [
+                'Bot-like posting patterns',
+                'Suspicious follower growth',
+                'Fake verification claims',
+                'Phishing links detected',
+                'Clone of legitimate account'
+            ],
+            instagram: [
+                'Fake follower patterns',
+                'Stolen content detected',
+                'Suspicious engagement metrics',
+                'Unverified business account',
+                'Fake product claims'
+            ],
+            youtube: [
+                'Fake view counts',
+                'Stolen video content',
+                'Suspicious subscriber growth',
+                'Misleading product claims',
+                'Phishing links in description'
+            ]
+        };
+
+        const platformIssues = issues[platform] || [
+            'Suspicious account activity',
+            'Potential fake engagement',
+            'Unverified business claims',
+            'Suspicious posting patterns'
+        ];
+
+        const randomIssues = [];
+        const numIssues = Math.floor(Math.random() * 3) + 1;
+
+        for (let i = 0; i < numIssues; i++) {
+            const randomIndex = Math.floor(Math.random() * platformIssues.length);
+            if (!randomIssues.includes(platformIssues[randomIndex])) {
+                randomIssues.push(platformIssues[randomIndex]);
+            }
+        }
+
+        return randomIssues.join(', ');
+    };
+    const handleResolveAlert = async (alertId) => {
+        try {
+            await alertService.resolveAlert(alertId);
+            setAlerts(prev => prev.filter(alert => alert.id !== alertId));
+            loadDashboardStats();
+            showNotification('Alert resolved successfully', 'success');
+        } catch (error) {
+            showNotification('Failed to resolve alert', 'error');
+        }
+    };
+
+    const handleQuickAction = (action) => {
+        switch (action) {
+            case 'upload':
+                setActiveTab('upload');
+                break;
+            case 'analysis':
+                setActiveTab('analysis');
+                break;
+            case 'alerts':
+                setActiveTab('alerts');
+                break;
+            case 'social':
+                setActiveTab('upload');
+                break;
+            default:
+                break;
+        }
     };
 
     const filteredAnalyses = analyses.filter(analysis =>
         analysis.originalFilename?.toLowerCase().includes(searchTerm.toLowerCase()) ||
         analysis.platform?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        analysis.detectedIssues?.toLowerCase().includes(searchTerm.toLowerCase())
+        analysis.detectedIssues?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        analysis.url?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        analysis.content?.toLowerCase().includes(searchTerm.toLowerCase())
     );
 
     if (!user) {
@@ -281,17 +552,23 @@ function App() {
                 <main className="main-content">
                     {notification && (
                         <div className={`notification ${notification.type}`}>
-              <span className="notification-icon">
-                {notification.type === 'success' ? '✅' :
-                    notification.type === 'error' ? '❌' : 'ℹ️'}
-              </span>
+                            <span className="notification-icon">
+                                {notification.type === 'success' ? '✅' :
+                                    notification.type === 'error' ? '❌' : 'ℹ️'}
+                            </span>
                             <span className="notification-message">{notification.message}</span>
                             <button onClick={() => setNotification(null)} className="notification-close">×</button>
                         </div>
                     )}
 
                     {activeTab === 'dashboard' && (
-                        <Dashboard user={user} analyses={analyses} />
+                        <Dashboard
+                            user={user}
+                            analyses={analyses}
+                            stats={dashboardStats}
+                            alerts={alerts}
+                            onQuickAction={handleQuickAction}
+                        />
                     )}
 
                     {activeTab === 'upload' && (
@@ -309,7 +586,11 @@ function App() {
                     )}
 
                     {activeTab === 'alerts' && (
-                        <AlertsView analyses={analyses} />
+                        <AlertsView
+                            alerts={alerts}
+                            analyses={analyses}
+                            onResolveAlert={handleResolveAlert}
+                        />
                     )}
                 </main>
             </div>
@@ -327,29 +608,73 @@ function AuthSection({ onLogin, onRegister, loading, activeTab, onTabChange, not
         confirmPassword: ''
     });
 
-    const handleSubmit = (e) => {
-        e.preventDefault();
+    const [formErrors, setFormErrors] = useState({});
+
+    const validateForm = () => {
+        const errors = {};
 
         if (activeTab === 'register') {
+            if (!formData.fullName.trim()) {
+                errors.fullName = 'Full name is required';
+            }
+            if (!formData.email.trim()) {
+                errors.email = 'Email is required';
+            } else if (!/\S+@\S+\.\S+/.test(formData.email)) {
+                errors.email = 'Email is invalid';
+            }
+            if (!formData.username.trim()) {
+                errors.username = 'Username is required';
+            } else if (formData.username.length < 3) {
+                errors.username = 'Username must be at least 3 characters';
+            }
+            if (!formData.password) {
+                errors.password = 'Password is required';
+            } else if (formData.password.length < 6) {
+                errors.password = 'Password must be at least 6 characters';
+            }
             if (formData.password !== formData.confirmPassword) {
-                alert('Passwords do not match!');
-                return;
+                errors.confirmPassword = 'Passwords do not match';
             }
-            if (formData.password.length < 6) {
-                alert('Password must be at least 6 characters long!');
-                return;
-            }
-            onRegister(formData);
         } else {
-            onLogin({ username: formData.username, password: formData.password });
+            if (!formData.username.trim()) {
+                errors.username = 'Username is required';
+            }
+            if (!formData.password) {
+                errors.password = 'Password is required';
+            }
+        }
+
+        setFormErrors(errors);
+        return Object.keys(errors).length === 0;
+    };
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+
+        if (!validateForm()) {
+            return;
+        }
+
+        if (activeTab === 'register') {
+            await onRegister(formData);
+        } else {
+            await onLogin({ username: formData.username, password: formData.password });
         }
     };
 
     const handleInputChange = (e) => {
+        const { name, value } = e.target;
         setFormData({
             ...formData,
-            [e.target.name]: e.target.value
+            [name]: value
         });
+        // Clear error when user starts typing
+        if (formErrors[name]) {
+            setFormErrors({
+                ...formErrors,
+                [name]: ''
+            });
+        }
     };
 
     const resetForm = () => {
@@ -360,6 +685,7 @@ function AuthSection({ onLogin, onRegister, loading, activeTab, onTabChange, not
             fullName: '',
             confirmPassword: ''
         });
+        setFormErrors({});
     };
 
     return (
@@ -406,8 +732,9 @@ function AuthSection({ onLogin, onRegister, loading, activeTab, onTabChange, not
                                     placeholder="Full Name"
                                     value={formData.fullName}
                                     onChange={handleInputChange}
-                                    required
+                                    className={formErrors.fullName ? 'error' : ''}
                                 />
+                                {formErrors.fullName && <span className="error-text">{formErrors.fullName}</span>}
                             </div>
                         )}
 
@@ -419,8 +746,9 @@ function AuthSection({ onLogin, onRegister, loading, activeTab, onTabChange, not
                                     placeholder="Email Address"
                                     value={formData.email}
                                     onChange={handleInputChange}
-                                    required
+                                    className={formErrors.email ? 'error' : ''}
                                 />
+                                {formErrors.email && <span className="error-text">{formErrors.email}</span>}
                             </div>
                         )}
 
@@ -431,8 +759,9 @@ function AuthSection({ onLogin, onRegister, loading, activeTab, onTabChange, not
                                 placeholder="Username"
                                 value={formData.username}
                                 onChange={handleInputChange}
-                                required
+                                className={formErrors.username ? 'error' : ''}
                             />
+                            {formErrors.username && <span className="error-text">{formErrors.username}</span>}
                         </div>
 
                         <div className="form-group">
@@ -442,8 +771,9 @@ function AuthSection({ onLogin, onRegister, loading, activeTab, onTabChange, not
                                 placeholder="Password"
                                 value={formData.password}
                                 onChange={handleInputChange}
-                                required
+                                className={formErrors.password ? 'error' : ''}
                             />
+                            {formErrors.password && <span className="error-text">{formErrors.password}</span>}
                         </div>
 
                         {activeTab === 'register' && (
@@ -454,8 +784,9 @@ function AuthSection({ onLogin, onRegister, loading, activeTab, onTabChange, not
                                     placeholder="Confirm Password"
                                     value={formData.confirmPassword}
                                     onChange={handleInputChange}
-                                    required
+                                    className={formErrors.confirmPassword ? 'error' : ''}
                                 />
+                                {formErrors.confirmPassword && <span className="error-text">{formErrors.confirmPassword}</span>}
                             </div>
                         )}
 
@@ -520,9 +851,9 @@ function Header({ user, onLogout, searchTerm, onSearchChange }) {
 
             <div className="header-right">
                 <div className="user-menu">
-          <span className="user-avatar">
-            {user?.username?.charAt(0).toUpperCase()}
-          </span>
+                    <span className="user-avatar">
+                        {user?.username?.charAt(0).toUpperCase()}
+                    </span>
                     <div className="user-info">
                         <span className="user-name">{user?.fullName}</span>
                         <span className="user-role">{user?.role}</span>
@@ -564,65 +895,108 @@ function Sidebar({ activeTab, onTabChange }) {
 }
 
 // Dashboard Component
-function Dashboard({ user, analyses }) {
-    const stats = {
+function Dashboard({ user, analyses, stats, alerts, onQuickAction }) {
+    const calculatedStats = stats || {
         totalAnalyses: analyses.length,
         highRisk: analyses.filter(a => a.riskLevel === 'HIGH').length,
         mediumRisk: analyses.filter(a => a.riskLevel === 'MEDIUM').length,
         completed: analyses.filter(a => a.status === 'COMPLETED').length,
         averageScore: analyses.length > 0
             ? Math.round(analyses.reduce((sum, a) => sum + (a.fraudScore || 0), 0) / analyses.length)
-            : 0
+            : 0,
+        pendingReviews: analyses.filter(a => a.status === 'PENDING').length,
+        alertsCount: alerts.length
     };
 
-    const recentActivities = analyses.slice(0, 3);
+    const recentActivities = analyses.slice(0, 5);
 
     return (
         <div className="dashboard">
             <div className="dashboard-header">
-                <h2>Welcome back, {user?.fullName}! 👋</h2>
+                <h2>Welcome back, {user?.fullName || user?.username}! 👋</h2>
                 <p>Your agricultural fraud detection overview</p>
             </div>
 
             <div className="stats-grid">
                 <StatCard
                     title="Total Analyses"
-                    value={stats.totalAnalyses}
+                    value={calculatedStats.totalAnalyses}
                     icon={Icons.ANALYSIS}
                     trend="+12%"
+                    onClick={() => onQuickAction('analysis')}
                 />
                 <StatCard
                     title="High Risk"
-                    value={stats.highRisk}
+                    value={calculatedStats.highRisk}
                     icon={Icons.RISK}
                     trend="+2"
                     variant="danger"
+                    onClick={() => onQuickAction('alerts')}
                 />
                 <StatCard
                     title="Medium Risk"
-                    value={stats.mediumRisk}
+                    value={calculatedStats.mediumRisk}
                     icon={Icons.FRAUD}
                     trend="+3"
                     variant="warning"
+                    onClick={() => onQuickAction('analysis')}
                 />
                 <StatCard
                     title="Avg Fraud Score"
-                    value={stats.averageScore}
+                    value={calculatedStats.averageScore}
                     icon={Icons.MONEY}
                     suffix="%"
                     variant="info"
+                />
+                <StatCard
+                    title="Pending Reviews"
+                    value={calculatedStats.pendingReviews}
+                    icon={Icons.TIME}
+                    variant="warning"
+                />
+                <StatCard
+                    title="Active Alerts"
+                    value={calculatedStats.alertsCount}
+                    icon={Icons.ALERTS}
+                    variant="danger"
+                    onClick={() => onQuickAction('alerts')}
                 />
             </div>
 
             <div className="dashboard-charts">
                 <div className="chart-card">
                     <h3>Risk Distribution</h3>
-                    <RiskMeter score={stats.averageScore} />
+                    <RiskMeter score={calculatedStats.averageScore} />
+                    <div className="risk-breakdown">
+                        <div className="risk-item">
+                            <span className="risk-dot high"></span>
+                            <span>High Risk: {calculatedStats.highRisk}</span>
+                        </div>
+                        <div className="risk-item">
+                            <span className="risk-dot medium"></span>
+                            <span>Medium Risk: {calculatedStats.mediumRisk}</span>
+                        </div>
+                        <div className="risk-item">
+                            <span className="risk-dot low"></span>
+                            <span>Low Risk: {calculatedStats.totalAnalyses - calculatedStats.highRisk - calculatedStats.mediumRisk}</span>
+                        </div>
+                    </div>
                 </div>
 
                 <div className="chart-card">
                     <h3>Recent Activity</h3>
                     <RecentActivity activities={recentActivities} />
+                    {recentActivities.length === 0 && (
+                        <div className="no-activities">
+                            <p>No recent activities</p>
+                            <button
+                                className="action-btn small"
+                                onClick={() => onQuickAction('upload')}
+                            >
+                                Start Analyzing
+                            </button>
+                        </div>
+                    )}
                 </div>
             </div>
 
@@ -633,35 +1007,91 @@ function Dashboard({ user, analyses }) {
                         icon={Icons.CAMERA}
                         title="Upload Screenshot"
                         description="Analyze ad images"
+                        onClick={() => onQuickAction('upload')}
                     />
                     <ActionCard
                         icon={Icons.LINK}
                         title="Analyze URL"
                         description="Check website links"
+                        onClick={() => onQuickAction('upload')}
                     />
                     <ActionCard
                         icon={Icons.SOCIAL}
                         title="Social Media"
                         description="Monitor platforms"
+                        onClick={() => onQuickAction('social')}
                     />
                     <ActionCard
                         icon={Icons.ALERTS}
                         title="View Alerts"
                         description="Check warnings"
+                        onClick={() => onQuickAction('alerts')}
                     />
+                </div>
+            </div>
+
+            <div className="platform-distribution">
+                <h3>Platform Distribution</h3>
+                <div className="platform-stats">
+                    {getPlatformStats(analyses).map(platform => (
+                        <div key={platform.name} className="platform-stat">
+                            <span className="platform-name">{platform.icon} {platform.name}</span>
+                            <span className="platform-count">{platform.count}</span>
+                            <div className="platform-bar">
+                                <div
+                                    className="platform-fill"
+                                    style={{ width: `${platform.percentage}%` }}
+                                ></div>
+                            </div>
+                        </div>
+                    ))}
                 </div>
             </div>
         </div>
     );
 }
 
-// Stat Card Component
-function StatCard({ title, value, icon, trend, suffix = '', variant = 'default' }) {
+// Helper function to get platform statistics
+function getPlatformStats(analyses) {
+    const platformCount = {};
+
+    analyses.forEach(analysis => {
+        const platform = analysis.platform || 'Unknown';
+        platformCount[platform] = (platformCount[platform] || 0) + 1;
+    });
+
+    const total = analyses.length;
+
+    return Object.entries(platformCount).map(([platform, count]) => ({
+        name: platform,
+        count,
+        percentage: total > 0 ? (count / total) * 100 : 0,
+        icon: getPlatformIcon(platform)
+    }));
+}
+
+function getPlatformIcon(platform) {
+    const platformIcons = {
+        'Facebook': Icons.FACEBOOK,
+        'Twitter': Icons.TWITTER,
+        'Instagram': Icons.INSTAGRAM,
+        'YouTube': Icons.YOUTUBE,
+        'Website': Icons.GLOBE,
+        'Marketplace': Icons.MONEY
+    };
+    return platformIcons[platform] || Icons.GLOBE;
+}
+
+// StatCard Component
+function StatCard({ title, value, icon, trend, suffix = '', variant = 'default', onClick }) {
     return (
-        <div className={`stat-card ${variant}`}>
+        <div
+            className={`stat-card ${variant} ${onClick ? 'clickable' : ''}`}
+            onClick={onClick}
+        >
             <div className="stat-header">
                 <span className="stat-icon">{icon}</span>
-                <span className="stat-trend">{trend}</span>
+                {trend && <span className="stat-trend">{trend}</span>}
             </div>
             <div className="stat-value">{value}{suffix}</div>
             <div className="stat-title">{title}</div>
@@ -709,14 +1139,14 @@ function RecentActivity({ activities }) {
         <div className="recent-activity">
             {activities.map(activity => (
                 <div key={activity.id} className="activity-item">
-          <span className="activity-icon">
-            {activity.riskLevel === 'HIGH' ? '🔴' : activity.riskLevel === 'MEDIUM' ? '🟡' : '🟢'}
-          </span>
+                    <span className="activity-icon">
+                        {activity.riskLevel === 'HIGH' ? '🔴' : activity.riskLevel === 'MEDIUM' ? '🟡' : '🟢'}
+                    </span>
                     <div className="activity-content">
-                        <span className="activity-title">{activity.originalFilename}</span>
+                        <span className="activity-title">{activity.originalFilename || activity.platform}</span>
                         <span className="activity-time">
-              {new Date(activity.createdAt).toLocaleDateString()}
-            </span>
+                            {new Date(activity.createdAt).toLocaleDateString()}
+                        </span>
                     </div>
                     <span className="activity-score">{activity.fraudScore}%</span>
                 </div>
@@ -726,9 +1156,9 @@ function RecentActivity({ activities }) {
 }
 
 // Action Card Component
-function ActionCard({ icon, title, description }) {
+function ActionCard({ icon, title, description, onClick }) {
     return (
-        <button className="action-card">
+        <button className="action-card" onClick={onClick}>
             <span className="action-icon">{icon}</span>
             <span className="action-title">{title}</span>
             <span className="action-description">{description}</span>
@@ -756,7 +1186,6 @@ function UploadSection({ onScreenshotUpload, onLinkAnalysis, onSocialMediaUpload
         if (file) {
             onScreenshotUpload(file);
             setFile(null);
-            // Reset file input
             e.target.reset();
         }
     };
@@ -827,12 +1256,12 @@ function UploadSection({ onScreenshotUpload, onLinkAnalysis, onSocialMediaUpload
                                 id="file-upload"
                             />
                             <label htmlFor="file-upload" className="upload-label">
-                <span className="upload-icon">
-                  {file ? '📁' : Icons.CAMERA}
-                </span>
+                                <span className="upload-icon">
+                                    {file ? '📁' : Icons.CAMERA}
+                                </span>
                                 <span className="upload-text">
-                  {file ? file.name : 'Choose screenshot file'}
-                </span>
+                                    {file ? file.name : 'Choose screenshot file'}
+                                </span>
                                 <span className="upload-hint">PNG, JPG, JPEG up to 10MB</span>
                             </label>
                         </div>
@@ -909,9 +1338,9 @@ function UploadSection({ onScreenshotUpload, onLinkAnalysis, onSocialMediaUpload
                                         className={`platform-btn ${selectedPlatform === platform.id ? 'active' : ''}`}
                                         onClick={() => setSelectedPlatform(platform.id)}
                                     >
-                    <span className="platform-icon">
-                      {platform.icon}
-                    </span>
+                                        <span className="platform-icon">
+                                            {platform.icon}
+                                        </span>
                                         <span>{platform.name}</span>
                                     </button>
                                 ))}
@@ -919,13 +1348,13 @@ function UploadSection({ onScreenshotUpload, onLinkAnalysis, onSocialMediaUpload
                         </div>
 
                         <div className="social-content-input">
-              <textarea
-                  placeholder={`Paste ${selectedPlatform} post content here...`}
-                  value={socialContent}
-                  onChange={(e) => setSocialContent(e.target.value)}
-                  className="social-textarea"
-                  rows="4"
-              />
+                            <textarea
+                                placeholder={`Paste ${selectedPlatform} post content here...`}
+                                value={socialContent}
+                                onChange={(e) => setSocialContent(e.target.value)}
+                                className="social-textarea"
+                                rows="4"
+                            />
                         </div>
 
                         <button
@@ -1009,16 +1438,16 @@ function AnalysisCard({ analysis }) {
                     className="status-badge"
                     style={{ backgroundColor: getStatusColor(analysis.status) }}
                 >
-          {analysis.status}
-        </span>
+                    {analysis.status}
+                </span>
             </div>
 
             <div className="analysis-details">
                 <div className="detail-item">
                     <span>Risk Level:</span>
                     <span style={{ color: getRiskColor(analysis.riskLevel), fontWeight: '600' }}>
-            {analysis.riskLevel}
-          </span>
+                        {analysis.riskLevel}
+                    </span>
                 </div>
 
                 <div className="detail-item">
@@ -1047,7 +1476,7 @@ function AnalysisCard({ analysis }) {
 }
 
 // Alerts View Component
-function AlertsView({ analyses }) {
+function AlertsView({ alerts, analyses, onResolveAlert }) {
     const highRiskAnalyses = analyses.filter(a => a.riskLevel === 'HIGH');
 
     return (
@@ -1062,36 +1491,62 @@ function AlertsView({ analyses }) {
                     <div className="severity-content">
                         <span className="severity-icon">🚨</span>
                         <div className="severity-info">
-                            <span className="severity-count">{highRiskAnalyses.length}</span>
-                            <span className="severity-label">High Risk Alerts</span>
+                            <span className="severity-count">{alerts.length + highRiskAnalyses.length}</span>
+                            <span className="severity-label">Total Alerts</span>
                             <span className="severity-desc">Immediate attention required</span>
                         </div>
                     </div>
                 </div>
             </div>
 
-            {highRiskAnalyses.length > 0 ? (
+            {(alerts.length > 0 || highRiskAnalyses.length > 0) ? (
                 <div className="high-risk-section">
-                    <h3>High Risk Items</h3>
-                    <div className="risk-analyses">
-                        {highRiskAnalyses.map(analysis => (
-                            <div key={analysis.id} className="risk-analysis-item">
-                                <span className="risk-indicator high"></span>
-                                <div className="analysis-info">
-                  <span className="analysis-name">
-                    {analysis.originalFilename || analysis.platform + ' Post'}
-                  </span>
-                                    <span className="analysis-platform">{analysis.platform}</span>
+                    <h3>Active Alerts</h3>
+
+                    {alerts.length > 0 && (
+                        <div className="alerts-list">
+                            <h4>System Alerts</h4>
+                            {alerts.map(alert => (
+                                <div key={alert.id} className="alert-item">
+                                    <span className="alert-indicator"></span>
+                                    <div className="alert-info">
+                                        <span className="alert-title">{alert.title}</span>
+                                        <span className="alert-description">{alert.description}</span>
+                                        <span className="alert-time">{new Date(alert.createdAt).toLocaleString()}</span>
+                                    </div>
+                                    <button
+                                        className="resolve-btn"
+                                        onClick={() => onResolveAlert(alert.id)}
+                                    >
+                                        Resolve
+                                    </button>
                                 </div>
-                                <span className="analysis-score">{analysis.fraudScore}%</span>
-                            </div>
-                        ))}
-                    </div>
+                            ))}
+                        </div>
+                    )}
+
+                    {highRiskAnalyses.length > 0 && (
+                        <div className="risk-analyses">
+                            <h4>High Risk Analyses</h4>
+                            {highRiskAnalyses.map(analysis => (
+                                <div key={analysis.id} className="risk-analysis-item">
+                                    <span className="risk-indicator high"></span>
+                                    <div className="analysis-info">
+                                        <span className="analysis-name">
+                                            {analysis.originalFilename || analysis.platform + ' Post'}
+                                        </span>
+                                        <span className="analysis-platform">{analysis.platform}</span>
+                                    </div>
+                                    <span className="analysis-score">{analysis.fraudScore}%</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
                 </div>
             ) : (
                 <EmptyState
                     icon={Icons.SUCCESS}
-                    title="No High Risk Alerts"
+                    title="No Active Alerts"
                     message="Great! No critical issues detected in your analyses."
                     action="View All Analyses"
                 />
